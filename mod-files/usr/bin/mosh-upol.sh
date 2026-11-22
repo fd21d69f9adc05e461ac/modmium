@@ -179,6 +179,19 @@ grabpol2(){
 
 grabpol2f(){
   echo -e "Grabbing policies..."
+  if [[ ! -f $DEVINSTALL_FILE ]]; then
+    echo -e "${G}Installing required dependencies...${N}"
+    printf 'y\n\nn' | dev_install --reinstall || fail "${R}Could not install dependencies. Connect to the internet first.${N}"
+    mkdir -p $markdir
+    ldconfig
+    touch $DEVINSTALL_FILE
+  fi
+
+  if [[ -f $DEVINSTALL_FILE ]] && ! python3 -c "import google.protobuf" &>/dev/null; then
+    echo -e "${G}Installing protobuf-python...${N}"
+    emerge protobuf-python || fail "${R}Could not install dependencies. Connect to the internet first.${N}"
+  fi
+
   if ! python /usr/share/.policy-test-tool/decode_policy.py; then
     fail "${R}Unable to decode policies!${N}"
   else
