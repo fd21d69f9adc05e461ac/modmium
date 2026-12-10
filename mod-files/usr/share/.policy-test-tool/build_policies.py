@@ -43,7 +43,9 @@ DEFAULTS = {
 }
 
 PASSTHROUGH_POLICIES = [
+    "DefaultPrinterSelection",
     "ManagedBookmarks",
+    "PrintersBulkConfiguration",
     "OpenNetworkConfiguration",
     "WebAppInstallForceList",
 ]
