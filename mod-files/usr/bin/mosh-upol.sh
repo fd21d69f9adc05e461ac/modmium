@@ -124,7 +124,7 @@ EOF
   UBLOCK_FLAG=""
   FORCE_EXTS_FLAG=""
   [[ "$INSTALL_UBLOCK" == "1" ]] && UBLOCK_FLAG="--ublock"
-  [[ "$FORCE_EXTS" == "1" ]] && UBLOCK_FLAG="--force-install-exts $(IFS=,; echo "${found_ids[*]}")"
+  [[ "$FORCE_EXTS" == "1" ]] && FORCE_EXTS_FLAG="--force-install-exts $(IFS=,; echo "${found_ids[*]}")"
 
   echo -e "${B}Building policies.json...${N}"
   python build_policies.py \
