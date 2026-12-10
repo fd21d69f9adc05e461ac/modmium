@@ -43,12 +43,56 @@ DEFAULTS = {
 }
 
 PASSTHROUGH_POLICIES = [
-    "DefaultPrinterSelection",
     "ManagedBookmarks",
-    "PrintersBulkConfiguration",
     "OpenNetworkConfiguration",
     "WebAppInstallForceList",
+    "Printers",
+    "PrintersBulkConfiguration",
+    "PrintersBulkAccessMode",
+    "PrintersBulkBlocklist",
+    "PrintersBulkAllowlist",
+    "UserPrintersAllowed",
+    "ScreenCaptureAllowed",
+    "ScreenCaptureAllowedByOrigins",
+    "TabCaptureAllowedByOrigins",
+    "WindowCaptureAllowedByOrigins",
+    "SameOriginTabCaptureAllowedByOrigins",
+    "DesktopCaptureAllowedByOrigins",
+    "AutoSelectCertificateForUrls",
+    "CACertificates",
+    "CACertificatesWithConstraints",
+    "RequiredClientCertificateForUser",
 ]
+
+
+def _value_of(entry):
+    if isinstance(entry, dict) and "value" in entry:
+        return entry["value"]
+    return entry
+
+
+def _policy_containers(policy_source):
+    pv = policy_source.get("policyValues") if isinstance(policy_source, dict) else None
+    pv_chrome = pv.get("chrome") if isinstance(pv, dict) else None
+    candidates = [
+        ("chrome", policy_source.get("chrome")),
+        ("chromePolicies", policy_source.get("chromePolicies")),
+        ("policyValues.chrome.policies", (pv_chrome or {}).get("policies") if isinstance(pv_chrome, dict) else None),
+        ("policyValues.chrome", pv_chrome),
+        ("<root>", policy_source),
+    ]
+    for label, d in candidates:
+        if isinstance(d, dict):
+            yield label, d
+
+
+def find_policy(policy_source, key):
+    """Return (value, container_label) for key, or (None, None) if it is nowhere."""
+    for label, d in _policy_containers(policy_source):
+        if key in d:
+            return _value_of(d[key]), label
+    return None, None
+
 
 def build_ext_settings(forcelist, install_ublock, force_exts):
     ext_settings = {}
@@ -85,7 +129,7 @@ def main():
     parser.add_argument("--policy-source", required=True, help="Path to original policy.json (for passthrough fields)")
     parser.add_argument("--email", required=True, help="Target user email")
     parser.add_argument("--ublock", action="store_true", help="Install uBlock Origin")
-    parser.add_argument("--force-install-exts", type=ext_list, nargs="?",const="",default=[],help="IDs to keep on force install separated by commas")
+    parser.add_argument("--force-install-exts", type=ext_list, nargs="?", const="", default=[], help="IDs to keep on force install separated by commas")
     parser.add_argument("--output", required=True, help="Output policies.json path")
     args = parser.parse_args()
 
@@ -97,14 +141,22 @@ def main():
 
     user = dict(DEFAULTS)
 
+    found, missing = [], []
     for key in PASSTHROUGH_POLICIES:
-        val = (policy_source.get("policyValues", {})
-                            .get("chrome", {})
-                            .get("policies", {})
-                            .get(key, {})
-                            .get("value"))
+        val, label = find_policy(policy_source, key)
         if val is not None:
             user[key] = val
+            found.append(f"{key} (from {label})")
+        else:
+            missing.append(key)
+    print("passthrough found:   " + (", ".join(found) if found else "(none)"), file=sys.stderr)
+    print("passthrough missing: " + (", ".join(missing) if missing else "(none)"), file=sys.stderr)
+    if not found:
+        containers = [label for label, _ in _policy_containers(policy_source)]
+        print("WARNING: no passthrough policies matched. Top-level keys in policy.json: "
+              + ", ".join(sorted(policy_source.keys()) if isinstance(policy_source, dict) else ["<not an object>"]),
+              file=sys.stderr)
+        print("         containers searched: " + ", ".join(containers), file=sys.stderr)
 
     forcelist = extracted.get("user", {}).get("ExtensionInstallForcelist", [])
     if isinstance(forcelist, list) and forcelist:
