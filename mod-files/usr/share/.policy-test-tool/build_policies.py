@@ -146,27 +146,9 @@ def _external_ref(value):
 def _to_inline_printer(rec):
     if not isinstance(rec, dict):
         return None
-    name = rec.get("display_name") or rec.get("displayName")
-    uri = rec.get("uri")
-    if not name or not uri:
+    if not (rec.get("display_name") and rec.get("uri")):
         return None
-    out = {"display_name": name, "uri": uri}
-    for opt in ("description", "manufacturer", "model"):
-        if rec.get(opt):
-            out[opt] = rec[opt]
-    ppd = rec.get("ppd_resource") or rec.get("ppdResource")
-    if isinstance(ppd, dict):
-        p = {}
-        em = ppd.get("effective_model") or ppd.get("effectiveModel")
-        if em:
-            p["effective_model"] = em
-        if ppd.get("autoconf") is not None:
-            p["autoconf"] = ppd["autoconf"]
-        if ppd.get("user_supplied_ppd_url"):
-            p["user_supplied_ppd_url"] = ppd["user_supplied_ppd_url"]
-        if p:
-            out["ppd_resource"] = p
-    return out
+    return rec
 
 
 def inline_bulk_printers(policy_source, timeout=20):
