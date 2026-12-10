@@ -1,8 +1,10 @@
+import argparse
 import glob
+import hashlib
 import json
 import os
 import sys
-import argparse
+import urllib.request
 
 DEVICESETTINGS_DIR = "/var/lib/devicesettings"
 PROTO_PATHS = [
@@ -56,11 +58,9 @@ PASSTHROUGH_POLICIES = [
     "WebAppInstallForceList",
     "Printers",
     "DefaultPrinterSelection",
-    "PrintersBulkConfiguration",
-    "PrintersBulkAccessMode",
-    "PrintersBulkBlocklist",
-    "PrintersBulkAllowlist",
     "UserPrintersAllowed",
+    "PrintingAllowedColorModes",
+    "PrintingAllowedDuplexModes",
     "ScreenCaptureAllowed",
     "ScreenCaptureAllowedByOrigins",
     "TabCaptureAllowedByOrigins",
@@ -127,6 +127,80 @@ def device_affiliation_ids_from_devicesettings():
     except Exception as e:
         print(f"note: could not read device affiliation ids ({e})", file=sys.stderr)
         return []
+
+
+PRINTER_EXTERNAL_POLICIES = ["PrintersBulkConfiguration", "DevicePrinters"]
+
+def _external_ref(value):
+    """Pull (url, hash) out of an external-data policy value, which may be a dict or a JSON string."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None, None
+    if isinstance(value, dict):
+        return value.get("url"), value.get("hash")
+    return None, None
+
+
+def _to_inline_printer(rec):
+    if not isinstance(rec, dict):
+        return None
+    name = rec.get("display_name") or rec.get("displayName")
+    uri = rec.get("uri")
+    if not name or not uri:
+        return None
+    out = {"display_name": name, "uri": uri}
+    for opt in ("description", "manufacturer", "model"):
+        if rec.get(opt):
+            out[opt] = rec[opt]
+    ppd = rec.get("ppd_resource") or rec.get("ppdResource")
+    if isinstance(ppd, dict):
+        p = {}
+        em = ppd.get("effective_model") or ppd.get("effectiveModel")
+        if em:
+            p["effective_model"] = em
+        if ppd.get("autoconf") is not None:
+            p["autoconf"] = ppd["autoconf"]
+        if ppd.get("user_supplied_ppd_url"):
+            p["user_supplied_ppd_url"] = ppd["user_supplied_ppd_url"]
+        if p:
+            out["ppd_resource"] = p
+    return out
+
+
+def inline_bulk_printers(policy_source, timeout=20):
+    """Download the printer lists referenced by the printer policy."""
+    seen, out = set(), []
+    for name in PRINTER_EXTERNAL_POLICIES:
+        value, _ = find_policy(policy_source, name)
+        if value is None:
+            continue
+        url, want = _external_ref(value)
+        if not url:
+            continue
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as r:
+                data = r.read()
+            if want:
+                got = hashlib.sha256(data).hexdigest()
+                if got.lower() != str(want).lower():
+                    raise ValueError(f"sha256 mismatch (got {got}, expected {want})")
+            records = json.loads(data.decode("utf-8"))
+            if not isinstance(records, list):
+                raise ValueError("printer data is not a list")
+        except Exception as e:
+            print(f"note: could not inline {name} from {url} ({e})", file=sys.stderr)
+            continue
+        for rec in records:
+            p = _to_inline_printer(rec)
+            if not p:
+                continue
+            key = (p["display_name"], p["uri"])
+            if key not in seen:
+                seen.add(key)
+                out.append(p)
+    return out
 
 
 def _norm(k):
@@ -222,6 +296,15 @@ def main():
               + ", ".join(sorted(policy_source.keys()) if isinstance(policy_source, dict) else ["<not an object>"]),
               file=sys.stderr)
         print("         containers searched: " + ", ".join(containers), file=sys.stderr)
+
+    printers = inline_bulk_printers(policy_source)
+    if printers:
+        user["Printers"] = printers
+        user.setdefault("UserPrintersAllowed", True)
+        print(f"printers: inlined {len(printers)} printer(s) into Printers "
+              + "(" + ", ".join(p["display_name"] for p in printers) + ")", file=sys.stderr)
+    else:
+        print("printers: none inlined (no external bulk printer policy, or fetch failed)", file=sys.stderr)
 
     forcelist = extracted.get("user", {}).get("ExtensionInstallForcelist", [])
     if isinstance(forcelist, list) and forcelist:
