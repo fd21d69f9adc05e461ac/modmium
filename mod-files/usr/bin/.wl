@@ -27,6 +27,10 @@ MESA=$(nix-build '<nixpkgs>' -A mesa --no-out-link | tail -n 1)
 export __EGL_VENDOR_LIBRARY_FILENAMES=$MESA/share/glvnd/egl_vendor.d/50_mesa.json
 export VK_DRIVER_FILES=$MESA/share/vulkan/icd.d/intel_icd.x86_64.json
 export GALLIUM_DRIVER=${GALLIUM_DRIVER:-zink}
+if [ ! -e /run/opengl-driver/lib/gbm ] && [ "$(id -u)" = 0 ]; then
+  nix-build '<nixpkgs>' -A mesa -o /usr/local/.nixcache/opengl-driver > /dev/null &&
+    ln -sfn /usr/local/.nixcache/opengl-driver /run/opengl-driver
+fi
 
 # wine setup
 export WINEPREFIX=${WINEPREFIX:-/usr/local/wine64}

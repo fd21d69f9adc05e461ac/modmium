@@ -1,6 +1,14 @@
+import glob
 import json
+import os
 import sys
 import argparse
+
+DEVICESETTINGS_DIR = "/var/lib/devicesettings"
+PROTO_PATHS = [
+    "/usr/local/share/policy-test-tool",
+    os.path.dirname(os.path.abspath(__file__)),
+]
 
 DEFAULTS = {
     "URLBlocklist": [],
@@ -47,6 +55,7 @@ PASSTHROUGH_POLICIES = [
     "OpenNetworkConfiguration",
     "WebAppInstallForceList",
     "Printers",
+    "DefaultPrinterSelection",
     "PrintersBulkConfiguration",
     "PrintersBulkAccessMode",
     "PrintersBulkBlocklist",
@@ -82,8 +91,12 @@ def _policy_containers(policy_source):
         ("<root>", policy_source),
     ]
     for label, d in candidates:
-        if isinstance(d, dict):
-            yield label, d
+        if not isinstance(d, dict):
+            continue
+        sub = d.get("policies")
+        if isinstance(sub, dict):
+            yield label + ".policies", sub
+        yield label, d
 
 
 def find_policy(policy_source, key):
@@ -92,6 +105,29 @@ def find_policy(policy_source, key):
         if key in d:
             return _value_of(d[key]), label
     return None, None
+
+
+def device_affiliation_ids_from_devicesettings():
+    """Read device_affiliation_ids from the device policy blob."""
+    try:
+        for p in PROTO_PATHS:
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        import device_management_backend_pb2 as dm
+        files = [f for f in glob.glob(os.path.join(DEVICESETTINGS_DIR, "policy.*"))
+                 if f.rsplit(".", 1)[-1].isdigit()]
+        if not files:
+            return []
+        path = max(files, key=lambda f: int(f.rsplit(".", 1)[-1]))
+        resp = dm.PolicyFetchResponse()
+        resp.ParseFromString(open(path, "rb").read())
+        pd = dm.PolicyData()
+        pd.ParseFromString(resp.policy_data)
+        return list(pd.device_affiliation_ids)
+    except Exception as e:
+        print(f"note: could not read device affiliation ids ({e})", file=sys.stderr)
+        return []
+
 
 def _norm(k):
     return "".join(c for c in k.lower() if c.isalnum())
@@ -151,10 +187,8 @@ def main():
     parser.add_argument("--ublock", action="store_true", help="Install uBlock Origin")
     parser.add_argument("--force-install-exts", type=ext_list, nargs="?", const="", default=[], help="IDs to keep on force install separated by commas")
     parser.add_argument("--output", required=True, help="Output policies.json path")
-    parser.add_argument("--affiliation-id", default="modmium",
-                        help="Shared device+user affiliation id. Making the user affiliated is what "
-                             "lets force-installed extensions (Securly/GoGuardian) read device "
-                             "attributes; without it they report the device as BYOD. Default: modmium")
+    parser.add_argument("--affiliation-id", default=None,
+                        help="Override the affiliation id from device policies (testing only).")
     parser.add_argument("--no-affiliation", action="store_true",
                         help="Do not write affiliation ids (leaves the user unaffiliated)")
     parser.add_argument("--directory-api-id", default=None,
@@ -216,9 +250,19 @@ def main():
     }
 
     if not args.no_affiliation:
-        result["device_affiliation_ids"] = [args.affiliation_id]
-        result["user_affiliation_ids"] = [args.affiliation_id]
+        if args.affiliation_id:
+            affiliation_ids = [args.affiliation_id]
+            source = "from --affiliation-id"
+        else:
+            affiliation_ids = device_affiliation_ids_from_devicesettings()
+            source = "from device policy"
+            if not affiliation_ids:
+                affiliation_ids = ["modmium"]
+                source = "fallback (device policy had none)"
+        result["user_affiliation_ids"] = affiliation_ids
+        result["device_affiliation_ids"] = affiliation_ids
         result["allow_set_device_attributes"] = True
+        print(f"affiliation: user_affiliation_ids = {affiliation_ids} ({source})", file=sys.stderr)
 
     directory_api_id = args.directory_api_id or deep_find_string(policy_source, {"directoryapiid"})
     if directory_api_id:
@@ -228,8 +272,6 @@ def main():
     else:
         print("directory_api_id: none (not in dump; pass --directory-api-id if a monitor needs it)",
               file=sys.stderr)
-    if not args.no_affiliation:
-        print(f"affiliation: device+user affiliated as '{args.affiliation_id}'", file=sys.stderr)
 
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
