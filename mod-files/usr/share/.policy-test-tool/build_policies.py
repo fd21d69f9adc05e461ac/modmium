@@ -93,6 +93,26 @@ def find_policy(policy_source, key):
             return _value_of(d[key]), label
     return None, None
 
+def _norm(k):
+    return "".join(c for c in k.lower() if c.isalnum())
+
+
+def deep_find_string(policy_source, names):
+    hits = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if isinstance(v, str) and v and _norm(k) in names:
+                    hits.append(v)
+                walk(v)
+        elif isinstance(o, list):
+            for i in o:
+                walk(i)
+
+    walk(policy_source)
+    return hits[0] if hits else None
+
 
 def build_ext_settings(forcelist, install_ublock, force_exts):
     ext_settings = {}
@@ -131,6 +151,17 @@ def main():
     parser.add_argument("--ublock", action="store_true", help="Install uBlock Origin")
     parser.add_argument("--force-install-exts", type=ext_list, nargs="?", const="", default=[], help="IDs to keep on force install separated by commas")
     parser.add_argument("--output", required=True, help="Output policies.json path")
+    parser.add_argument("--affiliation-id", default="modmium",
+                        help="Shared device+user affiliation id. Making the user affiliated is what "
+                             "lets force-installed extensions (Securly/GoGuardian) read device "
+                             "attributes; without it they report the device as BYOD. Default: modmium")
+    parser.add_argument("--no-affiliation", action="store_true",
+                        help="Do not write affiliation ids (leaves the user unaffiliated)")
+    parser.add_argument("--directory-api-id", default=None,
+                        help="Directory device id to report (getDirectoryDeviceId). Defaults to the "
+                             "one found in the dump's status section, so the device keeps the identity "
+                             "it had when really enrolled. A monitor only matches a device its backend "
+                             "already knows, so this must equal the device's real id in the org.")
     args = parser.parse_args()
 
     with open(args.extracted, "r", encoding="utf-8") as f:
@@ -183,6 +214,22 @@ def main():
         "extensions": extracted.get("extensions", {}),
         "device": {},
     }
+
+    if not args.no_affiliation:
+        result["device_affiliation_ids"] = [args.affiliation_id]
+        result["user_affiliation_ids"] = [args.affiliation_id]
+        result["allow_set_device_attributes"] = True
+
+    directory_api_id = args.directory_api_id or deep_find_string(policy_source, {"directoryapiid"})
+    if directory_api_id:
+        result["directory_api_id"] = directory_api_id
+        print(f"directory_api_id: {directory_api_id}"
+              + ("" if args.directory_api_id else " (recovered from dump)"), file=sys.stderr)
+    else:
+        print("directory_api_id: none (not in dump; pass --directory-api-id if a monitor needs it)",
+              file=sys.stderr)
+    if not args.no_affiliation:
+        print(f"affiliation: device+user affiliated as '{args.affiliation_id}'", file=sys.stderr)
 
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
